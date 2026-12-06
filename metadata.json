@@ -1,0 +1,6 @@
+{
+  "name": "NAQSH — Uzbek Heritage Streetwear",
+  "description": "Contemporary oversized streetwear inspired by Uzbek geometric patterns, ikat heritage, and modern architectural minimalism.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
