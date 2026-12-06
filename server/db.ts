@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   CustomerProfile,
@@ -29,8 +30,21 @@ export interface StoreDatabase {
   settings: SiteSettings;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.resolve(DATA_DIR, 'store.json');
+export function isServerlessRuntime(): boolean {
+  return Boolean(
+    process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NETLIFY
+  );
+}
+
+const BUNDLED_DATA_DIR = path.resolve(process.cwd(), 'data');
+const BUNDLED_DB_FILE = path.resolve(BUNDLED_DATA_DIR, 'store.json');
+
+function getWritableDataDir(): string {
+  if (isServerlessRuntime()) {
+    return path.join(os.tmpdir(), 'naqsh-data');
+  }
+  return BUNDLED_DATA_DIR;
+}
 
 const IMG_HERO_MODELS = '/assets/naqsh/hero-models.jpg';
 const IMG_MODELS_TRIO_LEFT = '/assets/naqsh/models-trio-left.jpg';
@@ -396,34 +410,60 @@ function createSeedDatabase(): StoreDatabase {
 
 let cachedDb: StoreDatabase | null = null;
 
+function writeJsonAtomic(dir: string, data: StoreDatabase): void {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const filePath = path.resolve(dir, 'store.json');
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpFile, filePath);
+}
+
 export function readDb(): StoreDatabase {
   if (cachedDb) return cachedDb;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+
+  const writableFile = path.resolve(getWritableDataDir(), 'store.json');
+  if (fs.existsSync(writableFile)) {
+    try {
+      const raw = fs.readFileSync(writableFile, 'utf8');
+      cachedDb = JSON.parse(raw) as StoreDatabase;
+      return cachedDb;
+    } catch {
+      // Fall through to bundled or fresh seed
+    }
   }
-  if (!fs.existsSync(DB_FILE)) {
-    const seeded = createSeedDatabase();
-    writeDb(seeded);
-    return seeded;
+
+  if (writableFile !== BUNDLED_DB_FILE && fs.existsSync(BUNDLED_DB_FILE)) {
+    try {
+      const raw = fs.readFileSync(BUNDLED_DB_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as StoreDatabase;
+      writeDb(parsed);
+      return parsed;
+    } catch {
+      // Fall through to fresh seed
+    }
   }
-  try {
-    const raw = fs.readFileSync(DB_FILE, 'utf8');
-    cachedDb = JSON.parse(raw) as StoreDatabase;
-    return cachedDb;
-  } catch {
-    const seeded = createSeedDatabase();
-    writeDb(seeded);
-    return seeded;
-  }
+
+  const seeded = createSeedDatabase();
+  writeDb(seeded);
+  return seeded;
 }
 
 export function writeDb(next: StoreDatabase): StoreDatabase {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = `${DB_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), 'utf8');
-  fs.renameSync(tmpFile, DB_FILE);
   cachedDb = next;
+  const targetDir = getWritableDataDir();
+  try {
+    writeJsonAtomic(targetDir, next);
+  } catch {
+    const fallbackDir = path.join(os.tmpdir(), 'naqsh-data');
+    if (fallbackDir !== targetDir) {
+      try {
+        writeJsonAtomic(fallbackDir, next);
+      } catch {
+        // Keep in-memory cache if filesystem is strictly unavailable
+      }
+    }
+  }
   return next;
 }
